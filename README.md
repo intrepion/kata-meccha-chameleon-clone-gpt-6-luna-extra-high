@@ -50,3 +50,7 @@ The game includes the Three.js 0.152.2 browser build and its MIT license in vend
 ## Arcade metadata
 
 See [docs/arcade-metadata.md](docs/arcade-metadata.md) for the game-owned manifest and screenshot provenance.
+
+### TypeScript source
+
+Edit game.ts or movement.ts, then run npm ci, npm run check and npm run build. Commit the regenerated inline game in index.html and movement.js with their sources. The vendored Three.js r152 runtime is unchanged; three-r152.d.ts describes the parts of its API this game uses.
