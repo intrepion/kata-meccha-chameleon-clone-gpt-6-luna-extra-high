@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "alwaysStrict": false,
+    "target": "ES2022",
+    "module": "none",
+    "outDir": ".generated",
+    "newLine": "lf"
+  },
+  "include": [
+    "game.ts",
+    "movement.ts",
+    "three-r152.d.ts"
+  ]
+}
