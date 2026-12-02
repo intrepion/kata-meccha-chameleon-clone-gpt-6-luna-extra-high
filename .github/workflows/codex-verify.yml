@@ -17,3 +17,7 @@ jobs:
         with:
           node-version: '24'
       - run: node --test tests/*.test.cjs
+      - name: Install locked coverage tooling
+        run: npm ci --prefix coverage-tools --ignore-scripts
+      - name: Report authored game coverage
+        run: npm run --prefix coverage-tools report
