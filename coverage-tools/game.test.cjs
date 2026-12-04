@@ -138,3 +138,55 @@ test('movement slides beside solid obstacles, passes under raised props, and nor
   assert.deepEqual([clamp.x,clamp.z,clamp.moved],[-1,1,true]);
   f.measure();
 });
+
+
+test('keyboard paint tools and pointer guards preserve hider controls',()=>{
+  const f=fixture(),{get,click,key,emit,advance}=f;
+  const scene=get('scene');
+  const down=(button=0)=>emit(scene,'pointerdown',{button,pointerId:8,clientX:640,clientY:360});
+  const up=()=>emit(scene,'pointerup');
+  key('Escape');down();assert.equal(scene.capture,undefined);
+  emit(scene,'wheel',{deltaY:1});assert.equal(get('brush').value,'30');
+  click('play');advance(1);
+  const initialYaw=f.camera().position.clone();
+  down();emit(scene,'pointermove',{buttons:1,clientX:742,clientY:372});up();advance(1);
+  assert.ok(f.camera().position.distanceTo(initialYaw)>0.05);
+  key('KeyP');assert.equal(get('paint-panel').style.display,'block');
+  key('KeyP');assert.equal(get('paint-panel').style.display,'none');
+  key('KeyP');key('KeyR');key('KeyB');
+  assert.match(get('paint-help').textContent,/brush|paint/i);
+  click('undo');click('wipe');
+  emit(scene,'wheel',{deltaY:1});assert.equal(get('brush').value,'26');
+  down(2);
+  emit(scene,'pointermove',{buttons:2,clientX:710,clientY:360});up();
+  key('Escape');key('Escape');
+  assert.equal(get('pause').style.display,'flex');
+  down();key('Escape');assert.equal(get('pause').style.display,'none');
+  f.measure();
+});
+
+test('released movement and default collider dimensions are respected',()=>{
+  const f=fixture(),api=f.window.GameMovement;
+  const right=api.movementVector({KeyD:true},0,3);
+  assert.equal(right.x,3);
+  assert.equal(api.isBlocked({x:0,z:0},.4,2,[{x:0,z:0,shape:'circle',rx:.7,rz:.6,y:2}]),true);
+  assert.equal(api.isBlocked({x:0,z:0},.4,2,[{x:0,z:0,rx:.5,rz:.5,y:2}]),true);
+  assert.equal(api.isBlocked({x:0,z:0},.4,2,[{x:0,z:0,rx:.5,rz:.5,y:0}]),false);
+  const {click,key,emit,advance,document}=f;
+  click('play');advance(1);const p=f.parts('you')[0].parent;
+  key('KeyD');advance(1);const x=p.position.x;
+  emit(document,'keyup',{code:'KeyD'});advance(1);assert.equal(p.position.x,x);
+  f.measure();
+});
+
+test('seeker action shortcuts do not put a competitor into paint mode',()=>{
+  const f=fixture(),{get,click,key,emit,advance}=f;
+  click('seeker');click('play');advance(1);
+  key('KeyP');assert.notEqual(get('paint-panel').style.display,'block');
+  const scene=get('scene');
+  emit(scene,'pointerdown',{button:0,pointerId:12,clientX:640,clientY:360});
+  emit(scene,'pointerup');
+  assert.equal(scene.capture,12);
+  key('Space');assert.equal(get('toast').textContent,'No hider close enough to tag.');
+  f.measure();
+});
