@@ -7,8 +7,8 @@ for(const f of ['movement.ts','game.ts']){
   maps[f]=JSON.parse(JSON.stringify(i.lastFileCoverage()));
 }
 const total=createCoverageMap(maps);
-function fixture({missing=false}={}){
-  const noop=()=>{}, nodes=new Map(), frames=[], renders=[]; let lastScene,lastCamera;
+function fixture({missing=false,dpr=2}={}){
+  const noop=()=>{}, nodes=new Map(), frames=[], renders=[], timers=new Map();let timerId=0; let lastScene,lastCamera;
   const ctx=new Proxy({}, {get:(t,p)=>t[p]??(p==='getImageData'?()=>({data:[0,0,0,255]}):noop)});
   class Node extends EventTarget{
     arcs=0;clears=0;style={};dataset={};children=[];classes=new Set();value='30';
@@ -20,15 +20,15 @@ function fixture({missing=false}={}){
   const document=new Node(),window=new Node();
   Object.assign(document,{getElementById:get,querySelectorAll:()=>[get('hider'),get('seeker')],createElement:()=>new Node()});
   get('hider').dataset.role='hider';get('seeker').dataset.role='seeker';
-  Object.assign(window,{innerWidth:1280,innerHeight:720,devicePixelRatio:2});
+  Object.assign(window,{innerWidth:1280,innerHeight:720,devicePixelRatio:dpr});
   const renderer=class {shadowMap={};capabilities={getMaxAnisotropy:()=>1};setPixelRatio(n){renders.push(['dpr',n])}setSize(w,h){renders.push(['size',w,h])}render(s,c){lastScene=s;lastCamera=c;s.updateMatrixWorld();c.updateMatrixWorld();}};
   if(!missing)window.THREE={...lib,WebGLRenderer:renderer,Clock:class {getDelta(){return .04}}};
   let seed=19;const math=Object.create(Math);math.random=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
-  const context=vm.createContext({window,document,Math:math,requestAnimationFrame:fn=>frames.push(fn),setTimeout:()=>1,clearTimeout:noop});
+  const context=vm.createContext({window,document,Math:math,requestAnimationFrame:fn=>frames.push(fn),setTimeout:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId},clearTimeout:id=>timers.delete(id)});
   vm.runInContext(js['movement.ts'],context);window.GameMovement=context.GameMovement;
   vm.runInContext(js['game.ts'],context);
   const emit=(node,type,props={})=>{const e=Object.assign(new Event(type,{cancelable:true}),props);node.dispatchEvent(e);return e;};
-  return {get,document,window,renders,scene:()=>lastScene,camera:()=>lastCamera,parts:name=>{const rows=[];lastScene.traverse(o=>{if(o.userData.owner===name)rows.push(o)});return rows},click:id=>emit(get(id),'click'),key:code=>emit(document,'keydown',{code}),emit,
+  return {get,document,window,renders,flushTimers:ms=>{for(const [id,t] of timers){if(t.ms===ms){timers.delete(id);t.fn();}}},scene:()=>lastScene,camera:()=>lastCamera,parts:name=>{const rows=[];lastScene.traverse(o=>{if(o.userData.owner===name)rows.push(o)});return rows},click:id=>emit(get(id),'click'),key:code=>emit(document,'keydown',{code}),emit,
     advance:n=>{for(let i=0;i<n;i++){assert.equal(frames.length,1);frames.shift()();}},
     measure(){for(const [name,v] of Object.entries(JSON.parse(JSON.stringify(context.__coverage__)))){for(const k of ['statementMap','fnMap','branchMap'])assert.deepEqual(v[k],maps[name][k]);total.addFileCoverage(v);}}
   };
@@ -55,7 +55,7 @@ test('whole game boots, transitions from hider prep, pauses, and runs seeker con
 test('missing renderer tells the player how to load the game',()=>{
  const f=fixture({missing:true});assert.match(f.get('menu').innerHTML,/3D ENGINE DID NOT LOAD/);f.measure();
 });
-test.after(()=>{const {lines,branches}=total.getCoverageSummary().data;console.log('Whole authored game: '+lines.covered+'/'+lines.total+' lines, '+branches.covered+'/'+branches.total+' branches.');});
+test.after(()=>{if(process.env.COVERAGE_OUTPUT)fs.writeFileSync(process.env.COVERAGE_OUTPUT,JSON.stringify(total.toJSON()));const {lines,branches}=total.getCoverageSummary().data;console.log('Whole authored game: '+lines.covered+'/'+lines.total+' lines, '+branches.covered+'/'+branches.total+' branches.');});
 
 test('hider brushes an actual body mesh, undoes paint, and wipes the layer',()=>{
   const f=fixture(),{get,click,key,emit,advance}=f;
@@ -188,5 +188,128 @@ test('seeker action shortcuts do not put a competitor into paint mode',()=>{
   emit(scene,'pointerup');
   assert.equal(scene.capture,12);
   key('Space');assert.equal(get('toast').textContent,'No hider close enough to tag.');
+  f.measure();
+});
+
+test('desktop pixel ratio falls back, optional actions before play remain inert, and standard movement exports work',()=>{
+  const f=fixture({dpr:0});
+  assert.deepEqual(f.renders[0],['dpr',1]);
+  f.click('wipe');f.click('undo');f.key('KeyQ');f.key('KeyE');
+  assert.notEqual(f.get('result').style.display,'flex');
+  f.emit(f.document,'visibilitychange');
+  assert.notEqual(f.get('pause').style.display,'flex');
+  assert.equal(f.window.GameMovement.movementVector({KeyA:true},0,3).x,-3);
+  f.measure();
+
+  const c=vm.createContext({module:{exports:{}}});
+  vm.runInContext(js['movement.ts'],c);
+  assert.equal(c.module.exports,c.GameMovement);
+  const coverage=JSON.parse(JSON.stringify(c.__coverage__['movement.ts']));
+  for(const k of ['statementMap','fnMap','branchMap'])assert.deepEqual(coverage[k],maps['movement.ts'][k]);
+  total.addFileCoverage(coverage);
+});
+
+test('a second brush stroke can be undone without removing the first stroke',()=>{
+  const f=fixture(),{get,click,key,emit,advance}=f;
+  click('play');key('KeyP');advance(1);
+  const body=f.parts('you')[0], layer=body.material.map.image;
+  const point=body.getWorldPosition(new lib.Vector3()).project(f.camera());
+  const scene=get('scene'),clientX=(point.x+1)*640,clientY=(1-point.y)*360;
+  const down=(x,y)=>emit(scene,'pointerdown',{button:0,pointerId:9,clientX:x,clientY:y});
+  const up=()=>emit(scene,'pointerup');
+  const start=layer.arcs;
+  emit(scene,'pointermove',{buttons:0,clientX,clientY});
+  down(-10000,-10000);up();assert.equal(layer.arcs,start);
+  down(clientX,clientY);
+  emit(scene,'pointermove',{buttons:1,clientX,clientY});
+  up();
+  assert.equal(layer.arcs,start+2);
+  click('undo');
+  assert.equal(layer.arcs,start+3,'the renderer rebuilt the layer with one surviving mark');
+  click('undo');
+  assert.equal(layer.arcs,start+3);
+  f.measure();
+});
+
+test('scanner pluralizes several hits, hides the markers, and ignores already tagged hiders',()=>{
+  const f=fixture(),{get,click,key,advance,flushTimers}=f;
+  click('seeker');click('play');advance(1);
+  const player=f.parts('you')[0].parent;
+  const targets=Array.from({length:5},(_,i)=>f.parts('hider-'+i)[0].parent);
+  player.position.set(0,20,0);
+  targets.forEach((t,i)=>t.position.set(i<2?2+i:35+i,20,0));
+  f.scene().updateMatrixWorld(true);
+  key('KeyQ');assert.equal(get('toast').textContent,'PULSE FOUND 2 MOVING SIGNATURES.');
+  const tag=targets[0].children.find(o=>o.isGroup&&o.visible);
+  assert.ok(tag);
+  flushTimers(1850);assert.equal(tag.visible,false);
+  key('KeyE');assert.equal(get('goal-count').textContent,'1 / 5');
+  advance(303);
+  player.position.set(0,20,0);
+  targets.forEach((t,i)=>t.position.set(i<2?2+i:35+i,20,0));
+  f.scene().updateMatrixWorld(true);
+  key('KeyQ');assert.equal(get('toast').textContent,'PULSE FOUND 1 MOVING SIGNATURE.');
+  f.measure();
+});
+
+test('hiding outside the seekers’ reach until the clock expires wins the round',()=>{
+  const f=fixture(),{get,click,key,advance}=f;
+  click('play');advance(460);
+  const player=f.parts('you')[0].parent;
+  const seekers=Array.from({length:4},(_,i)=>f.parts('seeker-'+i)[0].parent);
+  player.position.set(-15,0,15);
+  for(let step=0;step<130&&get('result').style.display!=='flex';step++){
+    seekers.forEach((s,i)=>s.position.set(14,0,-13+i));
+    advance(15);
+  }
+  assert.equal(get('result-title').textContent,'YOU GOT AWAY.');
+  assert.match(get('result-copy').textContent,/ran out of time/);
+  key('KeyP');assert.equal(get('paint-panel').style.display,'none');
+  f.measure();
+});
+
+test('sampled prop color is announced and a left brush click on the prop does not paint the player',()=>{
+  const f=fixture(),{get,click,key,emit,advance}=f;
+  click('play');key('KeyP');advance(1);
+  const scene=get('scene'), camera=f.camera(),ray=new lib.Raycaster();
+  const props=f.scene().children.filter(o=>o.isMesh);
+  const player=f.parts('you');
+  let point;
+  for(let y=-.85;y<=.85&&!point;y+=.1)for(let x=-.85;x<=.85;x+=.1){
+    ray.setFromCamera(new lib.Vector2(x,y),camera);
+    const hit=ray.intersectObjects(props,false)[0];
+    const brush=ray.intersectObjects(player.concat(props),false)[0];
+    if(hit&&brush?.object===hit.object&&typeof hit.object.userData.color!=='undefined'){
+      point={clientX:(x+1)*640,clientY:(1-y)*360};break;
+    }
+  }
+  assert.ok(point,'a visible colored scenery mesh is needed');
+  emit(scene,'pointerdown',{button:2,pointerId:4,...point});emit(scene,'pointerup');
+  assert.equal(get('toast').textContent,'Color sampled from the room.');
+  const marks=player.map(o=>o.material.map.image.arcs);
+  emit(scene,'pointerdown',{button:0,pointerId:5,...point});emit(scene,'pointerup');
+  assert.deepEqual(player.map(o=>o.material.map.image.arcs),marks);
+  f.measure();
+});
+
+test('stationary exposure can attract a seeker, but its warning clears after retreat',()=>{
+  const f=fixture(),{get,click,advance}=f;
+  click('play');advance(460);
+  const player=f.parts('you')[0].parent;
+  const seeker=f.parts('seeker-0')[0].parent;
+  const ping=get('seek-ping');
+  for(let step=0;step<95&&!ping.classes.has('active');step++){
+    player.position.set(0,20,0);
+    seeker.position.set(0,20,5);
+    seeker.rotation.y=0;
+    f.scene().updateMatrixWorld(true);
+    advance(1);
+  }
+  assert.ok(ping.classes.has('active'),'standing exposed long enough attracts attention');
+  player.position.set(-16,20,13);
+  seeker.position.set(16,20,-12);
+  advance(32);
+  assert.equal(ping.classes.has('active'),false);
+  assert.notEqual(get('result').style.display,'flex');
   f.measure();
 });
